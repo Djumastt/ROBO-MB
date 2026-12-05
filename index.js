@@ -1,12 +1,8 @@
-const { createClient } = require('@supabase/supabase-js');
 const express = require('express');
-const { default: makeWASocket, useMultiFileAuthState, DisconnectReason, makeCacheableSignalKeyStore } = require('@whiskeysockets/baileys');
-const pino = require('pino');
+const { db: supabase, garantirEsquema } = require('./db');
+const evolution = require('./evolution');
 
-// Conexão com o Supabase
-const supabaseUrl = 'https://wcypssyxwsntlscswers.supabase.co';
-const supabaseKey = process.env.SUPABASE_KEY;
-const supabase = createClient(supabaseUrl, supabaseKey);
+// Conexão com o Postgres do Railway (camada compatível em ./db.js, mantém a API usada abaixo)
 
 const app = express();
 app.use(express.json());
@@ -651,61 +647,9 @@ app.get('/sms-saida', async (req, res) => {
 });
 
 // ==========================================
-// 3. CONFIGURAÇÃO DO BOT DO WHATSAPP (Baileys)
+// 3. WHATSAPP VIA EVOLUTION API (Webhook de eventos + envio)
 // ==========================================
-async function iniciarWhatsAppBot() {
-    const { state, saveCreds } = await useMultiFileAuthState('auth_info');
-
-    const sock = makeWASocket({
-        auth: {
-            creds: state.creds,
-            keys: makeCacheableSignalKeyStore(state.keys, pino({ level: 'silent' }))
-        },
-        browser: ['Ubuntu', 'Chrome', '122.0.6261.111'],
-        markOnlineOnConnect: false,
-        logger: pino({ level: 'silent' })
-    });
-
-    globalSock = sock;
-
-    sock.ev.on('creds.update', saveCreds);
-
-    if (!state.creds.registered) {
-        sock.ev.on('connection.update', async (update) => {
-            const { connection } = update;
-            if (connection === 'connecting') {
-                await new Promise(resolve => setTimeout(resolve, 3000));
-
-                const readline = require('readline').createInterface({ input: process.stdin, output: process.stdout });
-                readline.question('\n📱 Digite seu número com DDI (ex: 25884xxxxxxx): ', async (phoneNumber) => {
-                    readline.close();
-                    const cleanNumber = phoneNumber.replace(/[^0-9]/g, '');
-                    try {
-                        const code = await sock.requestPairingCode(cleanNumber);
-                        console.log(`\n================================`);
-                        console.log(`🔑 CÓDIGO DE PAREAMENTO: ${code}`);
-                        console.log(`================================\n`);
-                    } catch (err) {
-                        console.error("❌ Erro ao solicitar código:", err.message);
-                    }
-                });
-            }
-        });
-    } else {
-        console.log('📂 Sessão do WhatsApp carregada automaticamente a partir da pasta auth_info!');
-    }
-
-    sock.ev.on('connection.update', (update) => {
-        const { connection, lastDisconnect } = update;
-        if (connection === 'close') {
-            const shouldReconnect = lastDisconnect?.error?.output?.statusCode !== DisconnectReason.loggedOut;
-            if (shouldReconnect) iniciarWhatsAppBot();
-        } else if (connection === 'open') {
-            console.log('✅ ROBÔ WHATSAPP ONLINE E CONECTADO AO GRUPO!');
-        }
-    });
-
-    sock.ev.on('messages.upsert', async ({ messages }) => {
+async function tratarMensagemWhatsApp(sock, { messages }) {
         const m = messages[0];
         if (!m.message || m.key.fromMe) return;
 
@@ -989,17 +933,81 @@ async function iniciarWhatsAppBot() {
                 await sock.sendMessage(remoteJid, { text: respostaStatus });
             }
         }
-    });
 }
 
-// Configuração de porta dinâmica e universal compatível com Railway e Termux
+// Webhook da Evolution API (eventos MESSAGES_UPSERT)
+app.post(['/webhook/evolution', '/webhook/evolution/:evento'], async (req, res) => {
+    const tokenEsperado = process.env.WEBHOOK_TOKEN;
+    if (tokenEsperado && req.query.token !== tokenEsperado) {
+        return res.status(401).json({ erro: 'não autorizado' });
+    }
+    res.json({ ok: true });
+
+    try {
+        const corpo = req.body || {};
+        const evento = String(corpo.event || '').toLowerCase().replace(/_/g, '.');
+        if (corpo.instance && evolution.EVOLUTION_INSTANCE && corpo.instance !== evolution.EVOLUTION_INSTANCE) return;
+
+        if (evento === 'connection.update') {
+            const estado = corpo.data?.state || corpo.data?.connection;
+            if (estado === 'open') console.log('✅ ROBÔ WHATSAPP ONLINE E CONECTADO AO GRUPO!');
+            else if (estado) console.log(`⚠️ [EVOLUTION] Estado da conexão: ${estado}`);
+            return;
+        }
+        if (evento !== 'messages.upsert') return;
+
+        const dados = corpo.data;
+        const messages = Array.isArray(dados?.messages) ? dados.messages : (Array.isArray(dados) ? dados : [dados]);
+        const validas = messages.filter((m) => m && m.key);
+        if (validas.length === 0) return;
+        await tratarMensagemWhatsApp(globalSock, { messages: validas });
+    } catch (err) {
+        console.log('❌ [EVOLUTION] Erro ao tratar webhook:', err.message);
+    }
+});
+
+async function iniciarWhatsAppBot() {
+    globalSock = evolution.sock;
+
+    if (!evolution.configurado()) {
+        console.log('⚠️ [EVOLUTION] Defina EVOLUTION_API_URL, EVOLUTION_API_KEY e EVOLUTION_INSTANCE.');
+        return;
+    }
+
+    const base = process.env.WEBHOOK_BASE_URL
+        || (process.env.RAILWAY_PUBLIC_DOMAIN ? `https://${process.env.RAILWAY_PUBLIC_DOMAIN}` : null);
+    if (base) {
+        const token = process.env.WEBHOOK_TOKEN ? `?token=${encodeURIComponent(process.env.WEBHOOK_TOKEN)}` : '';
+        try {
+            await evolution.registarWebhook(`${base.replace(/\/+$/, '')}/webhook/evolution${token}`);
+            console.log('🔗 [EVOLUTION] Webhook registado na instância.');
+        } catch (err) {
+            console.log('❌ [EVOLUTION] Falha ao registar webhook:', err.message);
+        }
+    } else {
+        console.log('ℹ️ [EVOLUTION] Sem WEBHOOK_BASE_URL/RAILWAY_PUBLIC_DOMAIN: configure o webhook manualmente na Evolution.');
+    }
+
+    try {
+        const st = await evolution.estadoConexao();
+        console.log('📡 [EVOLUTION] Estado da instância:', st?.instance?.state || JSON.stringify(st));
+    } catch (err) {
+        console.log('⚠️ [EVOLUTION] Não foi possível obter o estado da instância:', err.message);
+    }
+}
+
+// Configuração de porta dinâmica e universal compatível com Railway
 const PORTA = process.env.PORT || 3000;
 app.listen(PORTA, '0.0.0.0', () => {
     console.log(`\n==================================================`);
     console.log(`🌐 Servidor SMS rodando na porta ${PORTA} ✅`);
     console.log(`🤖 Robô processador em segundo plano ativado!`);
     console.log(`==================================================\n`);
-    iniciarRoboProcessamentoSMS();
-    iniciarWhatsAppBot();
+    garantirEsquema()
+        .catch((err) => console.log('❌ [DB] Falha ao verificar o esquema:', err.message))
+        .then(() => {
+            iniciarRoboProcessamentoSMS();
+            iniciarWhatsAppBot();
+        });
 });
 
