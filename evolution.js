@@ -44,8 +44,22 @@ async function registarWebhook(urlWebhook) {
     });
 }
 
+async function webhookAtual() {
+    return chamar('GET', `/webhook/find/${encodeURIComponent(EVOLUTION_INSTANCE)}`);
+}
+
+// Lista nomes das instâncias (apenas nomes/estado) para ajudar a configurar EVOLUTION_INSTANCE.
+async function listarInstancias() {
+    const lista = await chamar('GET', '/instance/fetchInstances');
+    return (Array.isArray(lista) ? lista : []).map((i) => ({
+        nome: i.name || i.instanceName || i.instance?.instanceName,
+        estado: i.connectionStatus || i.instance?.status,
+        numero: i.ownerJid || i.number || null
+    }));
+}
+
 async function estadoConexao() {
     return chamar('GET', `/instance/connectionState/${encodeURIComponent(EVOLUTION_INSTANCE)}`);
 }
 
-module.exports = { sock, configurado, registarWebhook, estadoConexao, EVOLUTION_INSTANCE };
+module.exports = { sock, configurado, registarWebhook, webhookAtual, listarInstancias, estadoConexao, EVOLUTION_INSTANCE };
