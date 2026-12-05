@@ -184,6 +184,19 @@ async function garantirEsquema() {
                 await cliente.query(`ALTER TABLE ${ident(tabela)} ADD COLUMN IF NOT EXISTS ${ident(coluna)} ${tipo}`);
             }
         }
+        // O MacroDroid grava só sender/receber em sms_entrada: define valores por omissão
+        // (apenas onde ainda não existe default; não altera linhas existentes).
+        const DEFAULTS = { status: "'pendente'", referencia: "'PENDENTE'", valor: "'0'" };
+        for (const [coluna, valor] of Object.entries(DEFAULTS)) {
+            const { rows } = await cliente.query(
+                `SELECT column_default FROM information_schema.columns
+                  WHERE table_schema = current_schema() AND table_name = 'sms_entrada' AND column_name = $1`,
+                [coluna]
+            );
+            if (rows.length && rows[0].column_default === null) {
+                await cliente.query(`ALTER TABLE "sms_entrada" ALTER COLUMN ${ident(coluna)} SET DEFAULT ${valor}`);
+            }
+        }
         console.log(`🗄️ [DB] Esquema verificado (${Object.keys(ESQUEMA).length} tabelas).`);
     } finally {
         cliente.release();
