@@ -3,6 +3,7 @@
 // (from().select/insert/update/delete + eq/in/or/order/limit/maybeSingle),
 // para que toda a lógica do index.js permaneça igual.
 const { Pool, types } = require('pg');
+const macrodroid = require('./macrodroid');
 
 // PostgREST devolve int8/numeric como números JSON; replicamos esse comportamento.
 types.setTypeParser(20, (v) => Number(v));     // int8
@@ -68,26 +69,17 @@ class Consulta {
     update(valores) { this.op = 'update'; this.dados = valores; return this; }
     delete() { this.op = 'delete'; return this; }
 
-    eq(col, val) {
-        this.filtros.push((p) => { p.push(val); return `${ident(col)} = $${p.length}`; });
-        return this;
-    }
-    in(col, lista) {
-        this.filtros.push((p) => { p.push(lista); return `${ident(col)} = ANY($${p.length})`; });
-        return this;
-    }
+    eq(col, val) { this.filtros.push({ tipo: 'eq', col, val }); return this; }
+    in(col, lista) { this.filtros.push({ tipo: 'in', col, val: lista }); return this; }
     // Formato PostgREST: "coluna.eq.valor,coluna2.eq.valor2"
     or(expr) {
         const partes = String(expr).split(',').map((s) => s.trim()).filter(Boolean);
-        this.filtros.push((p) => {
-            const conds = partes.map((parte) => {
-                const m = parte.match(/^([a-zA-Z_][a-zA-Z0-9_]*)\.eq\.(.*)$/);
-                if (!m) throw new Error(`Filtro .or() não suportado: ${parte}`);
-                p.push(m[2]);
-                return `${ident(m[1])}::text = $${p.length}`;
-            });
-            return `(${conds.join(' OR ')})`;
+        const alternativas = partes.map((parte) => {
+            const m = parte.match(/^([a-zA-Z_][a-zA-Z0-9_]*)\.eq\.(.*)$/);
+            if (!m) throw new Error(`Filtro .or() não suportado: ${parte}`);
+            return { col: m[1], val: m[2] };
         });
+        this.filtros.push({ tipo: 'or', alternativas });
         return this;
     }
     order(col, { ascending = true } = {}) { this.ordem.push(`${ident(col)} ${ascending ? 'ASC' : 'DESC'}`); return this; }
@@ -96,10 +88,18 @@ class Consulta {
 
     _where(params) {
         if (!this.filtros.length) return '';
-        return ' WHERE ' + this.filtros.map((f) => f(params)).join(' AND ');
+        return ' WHERE ' + this.filtros.map((f) => {
+            if (f.tipo === 'eq') { params.push(f.val); return `${ident(f.col)} = $${params.length}`; }
+            if (f.tipo === 'in') { params.push(f.val); return `${ident(f.col)} = ANY($${params.length})`; }
+            const conds = f.alternativas.map((a) => { params.push(a.val); return `${ident(a.col)}::text = $${params.length}`; });
+            return `(${conds.join(' OR ')})`;
+        }).join(' AND ');
     }
 
     async _executar() {
+        // Tabelas partilhadas com o MacroDroid passam pela Macrodroid_api (quando configurada)
+        if (macrodroid.rotear(this.tabela)) return macrodroid.executar(this);
+
         const params = [];
         const t = ident(this.tabela);
         let sql;
@@ -190,4 +190,11 @@ async function garantirEsquema() {
     }
 }
 
-module.exports = { db, pool, garantirEsquema };
+// Esquema das tabelas usadas pelo MacroDroid (verificadas via Macrodroid_api quando ativa)
+const TABELAS_MACRODROID = Object.keys(ESQUEMA).filter((t) => macrodroid.rotear(t));
+async function verificarMacrodroidApi() {
+    if (!macrodroid.ativo()) return;
+    await macrodroid.verificar(TABELAS_MACRODROID);
+}
+
+module.exports = { db, pool, garantirEsquema, verificarMacrodroidApi };

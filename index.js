@@ -1,5 +1,5 @@
 const express = require('express');
-const { db: supabase, garantirEsquema } = require('./db');
+const { db: supabase, garantirEsquema, verificarMacrodroidApi } = require('./db');
 const evolution = require('./evolution');
 
 // Conexão com o Postgres do Railway (camada compatível em ./db.js, mantém a API usada abaixo)
@@ -971,6 +971,14 @@ async function iniciarWhatsAppBot() {
 
     if (!evolution.configurado()) {
         console.log('⚠️ [EVOLUTION] Defina EVOLUTION_API_URL, EVOLUTION_API_KEY e EVOLUTION_INSTANCE.');
+        if (process.env.EVOLUTION_API_URL && process.env.EVOLUTION_API_KEY) {
+            try {
+                const instancias = await evolution.listarInstancias();
+                console.log('📋 [EVOLUTION] Instâncias disponíveis:', JSON.stringify(instancias));
+            } catch (err) {
+                console.log('⚠️ [EVOLUTION] Não foi possível listar instâncias:', err.message);
+            }
+        }
         return;
     }
 
@@ -978,9 +986,18 @@ async function iniciarWhatsAppBot() {
         || (process.env.RAILWAY_PUBLIC_DOMAIN ? `https://${process.env.RAILWAY_PUBLIC_DOMAIN}` : null);
     if (base) {
         const token = process.env.WEBHOOK_TOKEN ? `?token=${encodeURIComponent(process.env.WEBHOOK_TOKEN)}` : '';
+        const urlWebhook = `${base.replace(/\/+$/, '')}/webhook/evolution${token}`;
         try {
-            await evolution.registarWebhook(`${base.replace(/\/+$/, '')}/webhook/evolution${token}`);
-            console.log('🔗 [EVOLUTION] Webhook registado na instância.');
+            // Não sobrescreve um webhook já usado por outro serviço (salvo WEBHOOK_FORCE=true)
+            let existente = null;
+            try { existente = await evolution.webhookAtual(); } catch { /* sem webhook */ }
+            const urlExistente = existente && existente.enabled !== false ? existente.url : null;
+            if (urlExistente && urlExistente !== urlWebhook && process.env.WEBHOOK_FORCE !== 'true') {
+                console.log(`⚠️ [EVOLUTION] A instância já tem outro webhook (${String(urlExistente).split('?')[0]}); não foi alterado. Use uma instância própria ou WEBHOOK_FORCE=true.`);
+            } else {
+                await evolution.registarWebhook(urlWebhook);
+                console.log('🔗 [EVOLUTION] Webhook registado na instância.');
+            }
         } catch (err) {
             console.log('❌ [EVOLUTION] Falha ao registar webhook:', err.message);
         }
@@ -1005,6 +1022,8 @@ app.listen(PORTA, '0.0.0.0', () => {
     console.log(`==================================================\n`);
     garantirEsquema()
         .catch((err) => console.log('❌ [DB] Falha ao verificar o esquema:', err.message))
+        .then(() => verificarMacrodroidApi())
+        .catch((err) => console.log('❌ [MACRODROID_API] Falha na verificação:', err.message))
         .then(() => {
             iniciarRoboProcessamentoSMS();
             iniciarWhatsAppBot();
