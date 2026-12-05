@@ -669,6 +669,29 @@ async function tratarMensagemWhatsApp(sock, { messages }) {
         const comando = textoLimpo.toLowerCase();
 
         // -------------------------------------------------------------
+        // COMANDO .menu (Lista todos os comandos e funcionalidades)
+        // -------------------------------------------------------------
+        if (comando === '.menu') {
+            const textoMenu = `📖 *MENU DE COMANDOS*\n\n` +
+                `*⚡ AUTO-ENVIO*\n` +
+                `• \`.vernr\` ➔ Lista todos os números cadastrados no auto-envio (pagador ➔ recebe megas).\n` +
+                `• \`.vernr 84xxxxxxx\` ➔ Consulta se um número está no auto-envio (como pagador e/ou receptor).\n` +
+                `• \`.addnr\` ➔ Assistente para *adicionar* ou *excluir* um número do auto-envio (responda 1/2 e siga os passos; \`cancelar\` interrompe; expira em 2 min).\n\n` +
+                `*📦 FILAS DE DISPOSITIVOS*\n` +
+                `• \`.ativafila N\` ➔ Ativa a fila filha N (1 a 9) na rotação de pedidos.\n` +
+                `• \`.desativafila N\` ➔ Desativa a fila filha N (1 a 9).\n` +
+                `• \`.onfila N\` ➔ Mostra o estado da fila N (ativa/desativada) e os pedidos pendentes.\n` +
+                `_A fila mãe (Dispositivo 1) está sempre ativa; os pedidos rodam entre ela e as filas ativas._\n\n` +
+                `*🤖 AUTOMÁTICO (sem comando)*\n` +
+                `• Recebe comprovativos/SMS, valida a referência e o valor, envia o pedido para a fila e avisa neste grupo.\n` +
+                `• Notifica aqui quando a transação é concluída.\n\n` +
+                `*📋 OUTROS*\n` +
+                `• \`.menu\` ➔ Mostra esta lista.`;
+            await sock.sendMessage(remoteJid, { text: textoMenu });
+            return;
+        }
+
+        // -------------------------------------------------------------
         // COMANDO .vernr (Listar todos ou consultar um número específico)
         // -------------------------------------------------------------
         if (comando === '.vernr' || comando.startsWith('.vernr ')) {
