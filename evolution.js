@@ -44,6 +44,24 @@ async function registarWebhook(urlWebhook) {
     });
 }
 
+// Cria a instância se ainda não existir (não toca em instâncias existentes).
+async function garantirInstancia() {
+    const lista = await listarInstancias();
+    if (lista.some((i) => i.nome === EVOLUTION_INSTANCE)) return false;
+    await chamar('POST', '/instance/create', {
+        instanceName: EVOLUTION_INSTANCE,
+        integration: 'WHATSAPP-BAILEYS',
+        qrcode: true
+    });
+    return true;
+}
+
+// QR code (base64) ou código de pareamento (se "numero" for indicado) para ligar o WhatsApp.
+async function ligarInstancia(numero) {
+    const q = numero ? `?number=${encodeURIComponent(numero)}` : '';
+    return chamar('GET', `/instance/connect/${encodeURIComponent(EVOLUTION_INSTANCE)}${q}`);
+}
+
 async function webhookAtual() {
     return chamar('GET', `/webhook/find/${encodeURIComponent(EVOLUTION_INSTANCE)}`);
 }
@@ -62,4 +80,4 @@ async function estadoConexao() {
     return chamar('GET', `/instance/connectionState/${encodeURIComponent(EVOLUTION_INSTANCE)}`);
 }
 
-module.exports = { sock, configurado, registarWebhook, webhookAtual, listarInstancias, estadoConexao, EVOLUTION_INSTANCE };
+module.exports = { sock, configurado, registarWebhook, garantirInstancia, ligarInstancia, webhookAtual, listarInstancias, estadoConexao, EVOLUTION_INSTANCE };
