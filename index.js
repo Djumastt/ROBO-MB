@@ -966,6 +966,20 @@ app.post(['/webhook/evolution', '/webhook/evolution/:evento'], async (req, res) 
     }
 });
 
+// Página para ligar o WhatsApp (QR code ou código de pareamento com ?numero=258...). Exige WEBHOOK_TOKEN.
+app.get('/evolution/qr', async (req, res) => {
+    const tokenEsperado = process.env.WEBHOOK_TOKEN;
+    if (!tokenEsperado || req.query.token !== tokenEsperado) return res.status(401).send('não autorizado');
+    try {
+        const r = await evolution.ligarInstancia(req.query.numero ? String(req.query.numero).replace(/\D/g, '') : null);
+        const img = r.base64 ? `<img src="${String(r.base64).replace(/"/g, '')}" width="320">` : '';
+        const codigo = r.pairingCode ? `<h2>Código: ${String(r.pairingCode).replace(/[^A-Za-z0-9-]/g, '')}</h2>` : '';
+        res.send(`<html><body style="font-family:sans-serif;text-align:center"><h3>Instância ${evolution.EVOLUTION_INSTANCE}</h3>${img}${codigo}${!img && !codigo ? '<p>Já ligada ou sem QR disponível. Atualize em instantes.</p>' : ''}</body></html>`);
+    } catch (err) {
+        res.status(500).send(`Erro: ${err.message}`);
+    }
+});
+
 async function iniciarWhatsAppBot() {
     globalSock = evolution.sock;
 
@@ -980,6 +994,14 @@ async function iniciarWhatsAppBot() {
             }
         }
         return;
+    }
+
+    try {
+        if (await evolution.garantirInstancia()) {
+            console.log(`🆕 [EVOLUTION] Instância "${evolution.EVOLUTION_INSTANCE}" criada. Ligue o WhatsApp em /evolution/qr?token=<WEBHOOK_TOKEN>`);
+        }
+    } catch (err) {
+        console.log('❌ [EVOLUTION] Falha ao garantir a instância:', err.message);
     }
 
     const base = process.env.WEBHOOK_BASE_URL
